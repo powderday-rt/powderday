@@ -143,3 +143,51 @@ During run, we get an error that looks like::
 Try the following::
   pip install future
 
+Hyperion fails at the end of the ISRF run with "HDF5 returned an error in hdf5_write_k_string"
+--------------
+
+This happens in models that use the on-the-fly grain size distributions
+together with the PAH model (``otf_extinction = True`` and
+``draine21_pah_model = True``) and have a large number of cells.  For the
+PAH model, `hyperion <http://www.hyperion-rt.org>`_ writes the radiation
+field absorbed in every cell, by every dust type, in every frequency bin
+(``specific_energy_nu``, with shape ``[n_nu, n_dust, n_cells]``), and it
+writes each array as a single HDF5 chunk.  HDF5 does not allow chunks of
+4 GiB or more, so the write fails once::
+
+  n_cells > 2**32 / (n_nu * n_dust * 8)
+
+where ``n_nu`` is the number of frequencies in the dust opacity files (201
+for the files powderday writes in ``otf_extinction`` mode) and ``n_dust`` is
+the number of dust types.  In that mode each grain size bin of each grain
+species (graphite, silicate) is its own dust type, so 16 size bins give
+``n_dust`` = 32 and a limit of about 83,000 cells.  Because the array is written after the radiative transfer has
+finished, the failure comes at the very end of the run.
+
+`powderday <https://github.com/dnarayanan/powderday>`_ checks this size
+before the ISRF run starts and stops with an explanatory error.  To run
+such a model, set in ``parameters_master``::
+
+  HYPERION_H5_CHUNK_SHIM = True
+
+`powderday <https://github.com/dnarayanan/powderday>`_ then starts hyperion
+with a small library pre-loaded (``powderday/hyperion_shims/h5_chunk_cap.c``)
+that splits the oversized chunk request into chunks of whole frequency
+slices.  The numbers hyperion computes and writes are unchanged, and models
+below the limit produce exactly the same files as without the parameter.
+
+Requirements and limits:
+
+* Linux only (the library is loaded with ``LD_PRELOAD``), and hyperion must
+  be linked dynamically against HDF5 1.10 or later.
+* ``n_MPI_processes = 1``.
+* A C compiler (``$CC``, default ``cc``).  The library is compiled the first
+  time it is needed, next to its source or in ``~/.cache/powderday``; no
+  HDF5 headers are required.  To build it ahead of time::
+
+    python -c "from powderday.hyperion_shims import build_chunk_cap; print(build_chunk_cap())"
+
+* Memory.  The shim removes the file-format limit, not hyperion's memory
+  use: hyperion holds up to three double-precision arrays of this size
+  (``3 * n_nu * n_dust * n_cells * 8`` bytes; for example about 77 GiB per
+  million cells with 201 frequencies and 16 dust types, twice that with 32).

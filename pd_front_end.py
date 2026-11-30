@@ -272,6 +272,9 @@ if cfg.par.otf_extinction and cfg.par.draine21_pah_model:
     m.compute_isrf(True)
     compute_ISRF_SED(m, par, model)
     pah_source_add(ds,reg,m,boost)
+    # the frequency-resolved specific energy is only needed by pah_source_add:
+    # switch it off again so that later hyperion runs neither tally nor write it
+    m.compute_isrf(False)
 
 
 if ds_type in ['gadget_hdf5','tipsy','arepo_hdf5']:

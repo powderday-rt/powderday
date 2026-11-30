@@ -202,30 +202,65 @@ def get_u_lambda():
     nu = dset['ISRF_frequency_bins'][:] * u.Hz
     lam = (const.c / nu).to(u.micron)
 
-    #E_bin is [n_nu, n_dust, n_cells]
-    E_bin = np.array(dset['specific_energy_nu'])
-    scalar = np.array(dset['specific_energy'])
-    f.close()
-    E_bin[~np.isfinite(E_bin)] = 0.
+    #the frequency-resolved array E_bin is [n_nu, n_dust, n_cells] on
+    #disk.  everything below needs only two reductions of it:
+    #
+    #   E_sum   [n_nu, n_cells]   = E_bin summed over the dust types
+    #   present [n_dust, n_cells] = dust type has any deposit in the cell
+    #
+    #so rather than holding all of E_bin in memory (tens of GiB for
+    #models with ~1e6 cells) it is read in blocks of whole frequency
+    #slices and reduced block by block.  the blocks follow the chunks
+    #the dataset was written in, so every chunk is decompressed exactly
+    #once: hyperion writes a single chunk for arrays under 4 GiB (one
+    #block = the whole array, i.e. the same single read as before), and
+    #with HYPERION_H5_CHUNK_SHIM the chunks are groups of complete
+    #frequency slices.  the operations and their order are the same as
+    #for the whole array, so the result is identical.
+    E_dset = dset['specific_energy_nu']
+    n_nu, n_dust, n_cells = E_dset.shape
+    block = E_dset.chunks[0] if E_dset.chunks is not None else n_nu
 
-    #sanitize the frequency-resolved array against corrupted elements:
-    #physically, no single frequency bin can carry more absorbed power
-    #than the bolometric (scalar) specific energy of the same dust type
-    #and cell, since the scalar is the sum over bins.  isolated elements
-    #violating this bound by many orders of magnitude have been traced
-    #to uninitialized-memory values in the file and would otherwise
-    #propagate into unphysically luminous PAH point sources.
+    #sanity bound for the frequency-resolved array against corrupted
+    #elements: physically, no single frequency bin can carry more
+    #absorbed power than the bolometric (scalar) specific energy of the
+    #same dust type and cell, since the scalar is the sum over bins.
+    #isolated elements violating this bound by many orders of magnitude
+    #have been traced to uninitialized-memory values in the file and
+    #would otherwise propagate into unphysically luminous PAH point
+    #sources.
+    scalar = np.array(dset['specific_energy'])
     try:
-        bound = scalar.reshape(E_bin.shape[1:])[None, ...] * (1. + 1.e-3)
-        bad = E_bin > bound
-        if bad.any():
-            print("[pah/isrf_decompose]: WARNING: zeroing %d "
-                  "specific_energy_nu elements that exceed the bolometric "
-                  "bound (corrupt frequency-resolved data)" % int(bad.sum()))
-            E_bin[bad] = 0.
+        bound = scalar.reshape((n_dust, n_cells))[None, ...] * (1. + 1.e-3)
     except ValueError:
+        bound = None
         print("[pah/isrf_decompose]: WARNING: could not apply the "
               "bolometric sanity bound (unexpected specific_energy shape)")
+
+    E_sum = np.zeros((n_nu, n_cells))            #[n_nu, n_cells], erg/s/g
+    present = np.zeros((n_dust, n_cells), dtype=bool)
+    n_bad = 0
+    for i0 in range(0, n_nu, block):
+        i1 = min(i0 + block, n_nu)
+        E_blk = E_dset[i0:i1]                    #[<=block, n_dust, n_cells]
+        E_blk[~np.isfinite(E_blk)] = 0.
+        if bound is not None:
+            bad = E_blk > bound
+            n_bad += int(bad.sum())
+            E_blk[bad] = 0.
+            del bad
+        #dust types with zero density in a cell never accumulate
+        #specific energy, so they must be left out of the opacity sum
+        #for that cell
+        present |= np.any(E_blk > 0, axis=0)
+        E_sum[i0:i1] = np.sum(E_blk, axis=1)
+        del E_blk
+    f.close()
+    del scalar, bound
+    if n_bad:
+        print("[pah/isrf_decompose]: WARNING: zeroing %d "
+              "specific_energy_nu elements that exceed the bolometric "
+              "bound (corrupt frequency-resolved data)" % n_bad)
 
     #read the absorption opacity of each dust type from the same dust
     #files that were handed to hyperion.  the ISRF frequency bins are
@@ -234,7 +269,6 @@ def get_u_lambda():
     dust_data = np.load(cfg.model.PD_output_dir + '/dust_files/binned_dust_sizes.npz')
     dust_filenames = dust_data['outfile_filenames']
 
-    n_dust = E_bin.shape[1]
     if len(dust_filenames) != n_dust:
         raise ValueError("[pah/isrf_decompose]: number of dust files (%d) does not match the "
                          "dust dimension of specific_energy_nu (%d)" % (len(dust_filenames), n_dust))
@@ -253,11 +287,6 @@ def get_u_lambda():
                                              np.log10(dust_nu[order]),
                                              np.log10(dust_kappa[order]))
 
-    #dust types with zero density in a cell never accumulate specific
-    #energy, so they must be left out of the opacity sum for that cell
-    present = np.any(E_bin > 0, axis=0)  #[n_dust, n_cells]
-
-    E_sum = np.sum(E_bin, axis=1)                #[n_nu, n_cells], erg/s/g
     kappa_eff = np.dot(kappa_abs.T, present)     #[n_nu, n_cells], cm^2/g
 
     #floor the opacity at a small fraction of each cell's own spectral
