@@ -4,6 +4,7 @@ from powderday.image_processing import add_transmission_filters, convolve
 from astropy import units as u
 import powderday.config as cfg
 import numpy as np
+from hyperion.dust import SphericalDust
 
 def make_SED(m, par, model):
     # set up the SEDs and images
@@ -111,6 +112,35 @@ def make_DIG_SED(m, par, model):
         m.run(model.outputfile + '_DIG_energy_dumped.sed', mpi=False, overwrite=True)
     
     print('[pd_front_end]: RT Stage For DIG calculation has ended')
+
+def enable_specific_energy_spectrum(m):
+    """
+    Compute the specific energy absorbed in each cell as a function of
+    frequency (from which the radiation field in each cell is derived), binned
+    onto the frequency grid of the first dust type.
+
+    Hyperion 1.0 and later output this as ``specific_energy_spectrum``, with
+    the bins set explicitly by their edges. The edges are placed halfway (in
+    log space) between the frequencies of the dust, so that the bin centres
+    are the dust frequencies, as with ``compute_isrf`` in earlier development
+    versions of Hyperion, which is used if available.
+    """
+    if hasattr(m, 'compute_isrf'):
+        m.compute_isrf(True)
+        return
+
+    dust = m.dust[0]
+    if not isinstance(dust, SphericalDust):
+        dust = SphericalDust(dust)
+    log_nu = np.log10(np.sort(np.unique(dust.optical_properties.nu)))
+    log_mid = 0.5 * (log_nu[1:] + log_nu[:-1])
+    log_edges = np.concatenate([[1.5 * log_nu[0] - 0.5 * log_nu[1]],
+                                log_mid,
+                                [1.5 * log_nu[-1] - 0.5 * log_nu[-2]]])
+
+    m.conf.output.output_specific_energy_spectrum = 'last'
+    m.set_specific_energy_spectrum_bins(10. ** log_edges)
+
 
 def compute_ISRF_SED(m, par, model):
     m.set_raytracing(True)
