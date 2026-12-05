@@ -9,6 +9,9 @@ setup(
     name="powderday",
     version="0.1.0",
     packages=find_packages(),
+    # C source of the optional hyperion HDF5 chunk-cap shim; compiled on
+    # first use (powderday.hyperion_shims.build_chunk_cap), not at install
+    package_data={'powderday.hyperion_shims': ['h5_chunk_cap.c']},
     platforms="any",
     setup_requires=[
         'numpy==1.16; python_version=="2.7"',

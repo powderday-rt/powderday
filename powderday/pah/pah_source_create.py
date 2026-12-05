@@ -201,6 +201,18 @@ def _init_worker():
     """
     global _worker_ps_model
     import pah_spec
+    import gc
+
+    #powderday switches off automatic garbage collection when it is
+    #imported (gc.set_threshold(0) in SED_gen.py), and the pool workers
+    #inherit that setting.  every generate_spectrum call leaves
+    #reference cycles behind (roughly 1.5 MB per cell) that only the
+    #garbage collector can free, so without it the memory of each
+    #worker grows with the number of cells it has processed.  turn the
+    #collector back on in the workers only; the main process is not
+    #affected.
+    gc.set_threshold(700, 10, 10)
+
     _worker_ps_model = pah_spec.PahSpec()
 
 

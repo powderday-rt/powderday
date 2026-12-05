@@ -77,6 +77,15 @@ percentile_LPAH_to_include = 0.99 #we run into memory problems if we
                                  #flux...)
 
 draine21_pah_model = True
+HYPERION_H5_CHUNK_SHIM = False #if True, hyperion is run with a small
+                               #pre-loaded library that lets it write
+                               #the per-cell radiation field (ISRF) of
+                               #models too large for a single HDF5
+                               #chunk (4 GiB; the cell count at which
+                               #this happens depends on the number of
+                               #grain size bins).  Linux only,
+                               #n_MPI_processes = 1 only.  results are
+                               #unchanged.  see docs/troubleshooting.rst
 draine21_pah_grid_write = True #this will write the PAH spectrum out
                                #to the npz file for every cell in the
                                #grid.  note, this causes the grid*.npz
