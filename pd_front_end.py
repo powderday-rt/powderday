@@ -6,7 +6,7 @@
 # IMPORT STATEMENTS
 # =========================================================
 from __future__ import print_function
-from powderday.front_end_tools import make_SED, make_image, make_DIG_SED,compute_ISRF_SED
+from powderday.front_end_tools import make_SED, make_image, make_DIG_SED,compute_ISRF_SED,enable_specific_energy_spectrum
 from powderday.source_creation import direct_add_stars, add_binned_seds, BH_source_add, DIG_source_add
 from powderday.analytics import stellar_sed_write, dump_data, SKIRT_data_dump, logu_diagnostic,dump_emlines,dump_NEB_SEDs
 from astropy import constants
@@ -269,7 +269,7 @@ if cfg.par.add_neb_emission and cfg.par.add_DIG_neb:
 
 
 if cfg.par.otf_extinction and cfg.par.draine21_pah_model:
-    m.compute_isrf(True)
+    enable_specific_energy_spectrum(m)
     compute_ISRF_SED(m, par, model)
     pah_source_add(ds,reg,m,boost)
 

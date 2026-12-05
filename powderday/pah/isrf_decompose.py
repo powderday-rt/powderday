@@ -110,19 +110,45 @@ def get_Cabs(draine_directories,simulation_sizes,gsd):
 
 
 
+def read_simulation_isrf(f):
+    """
+    Read the frequencies and the specific energy absorbed in each frequency
+    bin, dust type and cell (in erg/s/g, as an array of shape [n_nu, n_dust,
+    n_cells]) from the last iteration of the ISRF calculation, given the
+    output file opened with h5py.
+    """
+
+    #this gives us the list of iterations in the initial ISRF calculation.
+    iteration_list = [i for i in f.keys() if 'iteration_' in i]
+    dset = f[iteration_list[-1]]
+
+    if 'specific_energy_spectrum' in dset:
+        #hyperion 1.0 and later: the bins are centred on the frequencies of
+        #the first dust type (see front_end_tools.enable_specific_energy_spectrum),
+        #which are read from the copy of the input in the output file, since
+        #they cannot be recovered exactly from the bin edges where the
+        #frequency grid of the dust is uneven
+        first_dust = f['Input/Dust'][sorted(f['Input/Dust'].keys())[0]]
+        simulation_isrf_nu = np.sort(np.unique(first_dust['optical_properties']['nu'][:])) * u.Hz
+        simulation_specific_energy_sum = dset['specific_energy_spectrum'][()]*u.erg/u.s/u.g
+        if simulation_specific_energy_sum.shape[0] != len(simulation_isrf_nu):
+            raise ValueError("The number of frequency bins does not match the frequency grid of the first dust type")
+    else:
+        #development versions of hyperion before 1.0 (compute_isrf)
+        simulation_isrf_nu = dset['ISRF_frequency_bins'][:] * u.Hz
+        simulation_specific_energy_sum = dset['specific_energy_nu'][()]*u.erg/u.s/u.g
+
+    return simulation_isrf_nu, simulation_specific_energy_sum
+
+
 def get_beta_nnls(draine_directories, gsd, simulation_sizes, reg):
 
     #get the wavelengths of the simulation 
-    f = h5py.File(cfg.model.outputfile + '_isrf.sed')
+    f = h5py.File(cfg.model.outputfile + '_isrf.sed', 'r')
 
-    #thiis gives us the list of iterations in the initial ISRF calculation.  
-    iteration_list = [i for i in f.keys() if 'iteration_' in i]
-    dset = f[iteration_list[-1]]
-    simulation_isrf_nu = dset['ISRF_frequency_bins'][:] * u.Hz
+    simulation_isrf_nu, simulation_specific_energy_sum = read_simulation_isrf(f)
     simulation_isrf_lam = (const.c/simulation_isrf_nu).to(u.micron)
 
-
-    simulation_specific_energy_sum = dset['specific_energy_nu']*u.erg/u.s/u.g #is [n_nu, n_dust, n_cells] big  
 
     #get the simulation_isrf in units of erg/s
     grid_dust_masses = reg['dust','mass'].in_units('g').to_astropy() #getting the dust masses out of yt units and into astropy units
