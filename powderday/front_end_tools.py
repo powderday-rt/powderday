@@ -4,6 +4,7 @@ from powderday.image_processing import add_transmission_filters, convolve
 from astropy import units as u
 import powderday.config as cfg
 import numpy as np
+from hyperion.dust import SphericalDust
 
 def make_SED(m, par, model):
     # set up the SEDs and images
@@ -115,6 +116,48 @@ def make_DIG_SED(m, par, model):
     
     print('[pd_front_end]: RT Stage For DIG calculation has ended')
 
+def enable_specific_energy_spectrum(m):
+    """
+    Compute the specific energy absorbed in each cell as a function of
+    frequency (from which the radiation field in each cell is derived), binned
+    onto the frequency grid of the first dust type.
+
+    Hyperion 1.0 and later output this as ``specific_energy_spectrum``, with
+    the bins set explicitly by their edges. The edges are placed halfway (in
+    log space) between the frequencies of the dust, so that the bin centres
+    are the dust frequencies, as with ``compute_isrf`` in earlier development
+    versions of Hyperion, which is used if available.
+    """
+    if hasattr(m, 'compute_isrf'):
+        m.compute_isrf(True)
+        return
+
+    dust = m.dust[0]
+    if not isinstance(dust, SphericalDust):
+        dust = SphericalDust(dust)
+    log_nu = np.log10(np.sort(np.unique(dust.optical_properties.nu)))
+    log_mid = 0.5 * (log_nu[1:] + log_nu[:-1])
+    log_edges = np.concatenate([[1.5 * log_nu[0] - 0.5 * log_nu[1]],
+                                log_mid,
+                                [1.5 * log_nu[-1] - 0.5 * log_nu[-2]]])
+
+    m.conf.output.output_specific_energy_spectrum = 'last'
+    m.set_specific_energy_spectrum_bins(10. ** log_edges)
+
+
+def disable_specific_energy_spectrum(m):
+    """
+    Switch the frequency-resolved specific energy off again (the counterpart
+    of enable_specific_energy_spectrum), so that later hyperion runs of the
+    same model neither tally nor write it.
+    """
+    if hasattr(m, 'compute_isrf'):
+        m.compute_isrf(False)
+        return
+
+    m.conf.output.output_specific_energy_spectrum = 'none'
+
+
 def compute_ISRF_SED(m, par, model):
     m.set_raytracing(True)
     m.set_n_photons(initial=par.n_photons_initial, imaging=par.n_photons_imaging,
@@ -161,7 +204,13 @@ def _isrf_array_bytes(m):
     if it cannot be worked out from the model object."""
     try:
         n_dust = len(m.dust)
-        n_nu = len(m.dust[0].optical_properties.nu)
+        dust = m.dust[0]
+        if not isinstance(dust, SphericalDust):
+            dust = SphericalDust(dust)
+        #one frequency bin per frequency of the first dust type, for both
+        #compute_isrf and specific_energy_spectrum (see
+        #enable_specific_energy_spectrum)
+        n_nu = len(dust.optical_properties.nu)
         n_cells = int(np.prod(m.grid.shape))                      # total cells, any hyperion grid type
         io_bytes = int(getattr(m.conf, 'physics_io_bytes', 8))   # 8 unless m.set_output_bytes(4)
         return n_nu * n_dust * n_cells * io_bytes, (n_nu, n_dust, n_cells)

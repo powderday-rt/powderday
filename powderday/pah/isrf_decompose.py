@@ -81,17 +81,78 @@ def get_Cabs(draine_directories, simulation_sizes, gsd, target_lam):
     return Cabs_cation_regrid_lam_cells, Cabs_neutral_regrid_lam_cells
 
 
-def get_isrf(gsd,reg):
-    #get the wavelengths of the simulation
-    f = h5py.File(cfg.model.outputfile + '_isrf.sed')
-    
-    #thiis gives us the list of iterations in the initial ISRF calculation.
+def open_simulation_isrf(f):
+    """
+    Locate the frequency-resolved specific energy of the last iteration of
+    the ISRF calculation in the hyperion output file f (opened with h5py),
+    without reading the (potentially very large) array itself.
+
+    Returns
+    -------
+    nu : astropy Quantity [n_nu] in Hz, the frequencies of the bins
+    E_dset : h5py dataset [n_nu, n_dust, n_cells], the specific energy
+        absorbed in each frequency bin, dust type and cell (erg/s/g)
+    dnu : astropy Quantity [n_nu] in Hz, the widths of the bins, or None
+        if the file does not record the bin edges (compute_isrf)
+    dset : the h5py group of the last iteration
+    """
+
+    #this gives us the list of iterations in the initial ISRF calculation.
     iteration_list = [i for i in f.keys() if 'iteration_' in i]
     dset = f[iteration_list[-1]]
-    simulation_isrf_nu = dset['ISRF_frequency_bins'][:] * u.Hz
+
+    if 'specific_energy_spectrum' in dset:
+        #hyperion 1.0 and later: the bins are centred on the frequencies of
+        #the first dust type (see front_end_tools.enable_specific_energy_spectrum),
+        #which are read from the copy of the input in the output file, since
+        #they cannot be recovered exactly from the bin edges where the
+        #frequency grid of the dust is uneven
+        first_dust = f['Input/Dust'][sorted(f['Input/Dust'].keys())[0]]
+        nu = np.sort(np.unique(first_dust['optical_properties']['nu'][:])) * u.Hz
+        E_dset = dset['specific_energy_spectrum']
+        if E_dset.shape[0] != len(nu):
+            raise ValueError("The number of frequency bins does not match the frequency grid of the first dust type")
+        #hyperion writes the bin edges it used next to the spectrum.  energy
+        #absorbed outside the outer edges is not tallied, so these are the
+        #exact widths of every bin, including the end ones.
+        dnu = None
+        if 'specific_energy_spectrum_bin_edges' in dset:
+            edges = np.array(dset['specific_energy_spectrum_bin_edges'], dtype=float).ravel()
+            if len(edges) == len(nu) + 1:
+                dnu = np.abs(np.diff(edges)) * u.Hz
+    else:
+        #development versions of hyperion before 1.0 (compute_isrf)
+        nu = dset['ISRF_frequency_bins'][:] * u.Hz
+        E_dset = dset['specific_energy_nu']
+        dnu = None
+
+    return nu, E_dset, dnu, dset
+
+
+def read_simulation_isrf(f):
+    """
+    Read the frequencies and the specific energy absorbed in each frequency
+    bin, dust type and cell (in erg/s/g, as an array of shape [n_nu, n_dust,
+    n_cells]) from the last iteration of the ISRF calculation, given the
+    output file opened with h5py.
+    """
+
+    simulation_isrf_nu, E_dset, _, _ = open_simulation_isrf(f)
+    simulation_specific_energy_sum = E_dset[()]*u.erg/u.s/u.g
+
+    return simulation_isrf_nu, simulation_specific_energy_sum
+
+
+def get_isrf(gsd,reg):
+    #get the wavelengths of the simulation
+    f = h5py.File(cfg.model.outputfile + '_isrf.sed', 'r')
+
+    #specific_energy_spectrum (hyperion 1.0 and later) or specific_energy_nu
+    #(compute_isrf) of the last iteration of the ISRF calculation
+    simulation_isrf_nu, E_dset, _, _ = open_simulation_isrf(f)
     simulation_isrf_lam = (const.c/simulation_isrf_nu).to(u.micron)
 
-    simulation_specific_energy_sum = dset['specific_energy_nu']*u.erg/u.g/u.Hz #is [n_nu, n_dust, n_cells] big
+    simulation_specific_energy_sum = E_dset*u.erg/u.g/u.Hz #is [n_nu, n_dust, n_cells] big
     grid_dust_masses = reg['dust','mass'].in_units('g').to_astropy() #getting the dust masses out of yt units and into astropy units
     simulation_specific_energy_sum *= grid_dust_masses.cgs #now in erg/Hz
 
@@ -197,9 +258,9 @@ def get_u_lambda():
     """
 
     f = h5py.File(cfg.model.outputfile + '_isrf.sed', 'r')
-    iteration_list = [i for i in f.keys() if 'iteration_' in i]
-    dset = f[iteration_list[-1]]
-    nu = dset['ISRF_frequency_bins'][:] * u.Hz
+    #specific_energy_spectrum (hyperion 1.0 and later) or specific_energy_nu
+    #(compute_isrf); E_dset is the dataset on disk, not yet read
+    nu, E_dset, dnu_file, dset = open_simulation_isrf(f)
     lam = (const.c / nu).to(u.micron)
 
     #the frequency-resolved array E_bin is [n_nu, n_dust, n_cells] on
@@ -217,7 +278,6 @@ def get_u_lambda():
     #with HYPERION_H5_CHUNK_SHIM the chunks are groups of complete
     #frequency slices.  the operations and their order are the same as
     #for the whole array, so the result is identical.
-    E_dset = dset['specific_energy_nu']
     n_nu, n_dust, n_cells = E_dset.shape
     block = E_dset.chunks[0] if E_dset.chunks is not None else n_nu
 
@@ -306,10 +366,15 @@ def get_u_lambda():
     fourpi_Jnu_dnu[w] = E_sum[w] / kappa_eff[w]
     fourpi_Jnu_dnu = fourpi_Jnu_dnu * u.erg / u.s / u.cm**2
 
-    #bin widths (midpoint to midpoint).  the end bins are half-open in
-    #hyperion and collect all out-of-range flux, so their width is a
-    #one-sided approximation there.
-    dnu = np.abs(np.gradient(nu.value)) * u.Hz
+    if dnu_file is not None:
+        #hyperion 1.0 and later: the widths of the bins that hyperion
+        #actually used, from the bin edges recorded in the output file
+        dnu = dnu_file
+    else:
+        #compute_isrf: bin widths (midpoint to midpoint).  the end bins are
+        #half-open in hyperion and collect all out-of-range flux, so their
+        #width is a one-sided approximation there.
+        dnu = np.abs(np.gradient(nu.value)) * u.Hz
 
     u_lambda = (fourpi_Jnu_dnu.T / dnu / lam.to(u.cm)**2).to(u.erg / u.cm**4)
 
